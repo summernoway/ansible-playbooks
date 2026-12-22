@@ -1,0 +1,80 @@
+- name: Deploy Local Machine
+  hosts: localhost
+  connection: local
+  become: yes
+  vars:
+    disk_device: /dev/sda
+    esp_size: 512MiB
+    root_size: 100%
+
+  tasks:
+    # create partitions
+    - name: create ESP
+      community.general.parted:
+        device: "{{ disk_device }}"
+        number: 1
+        label: gpt
+        part_start: 1MiB
+        part_end: "{{ esp_size }}"
+        name: EFI
+        flags: [esp]
+        state: present
+
+    - name: create root partition
+      community.general.parted:
+        device: "{{ disk_device }}"
+        number: 2
+        label: gpt
+        part_start: "{{ esp_size }}"
+        part_end: "{{ root_size }}"
+        name: root
+        state: present
+
+    # make filesystems
+    - name: make FAT32 FS on ESP
+      community.general.filesystem:
+        device: "{{ disk_device }}1"
+        fstype: vfat
+        force: yes
+
+    - name: make XFS FS on root partition
+      community.general.filesystem:
+        device: "{{ disk_device }}2"
+        fstype: xfs
+        force: yes
+
+    # create mountpoints
+    - name: create root mountpoint
+      ansible.builtin.file:
+        path: /mnt/gentoo
+        state: directory
+        mode: 0755
+
+    - name: create boot mountpoint
+      ansible.builtin.file:
+        path: /mnt/gentoo/boot
+        state: directory
+        mode: 0755
+
+    # mount filesystems
+    - name: mount root fs
+      ansible.builtin.mount:
+        path: /mnt/gentoo
+        src: "{{ disk_device }}2"
+        fstype: xfs
+        state: mounted
+
+    - name: mount boot fs
+      ansible.builtin.mount:
+        path: /mnt/gentoo/boot
+        src: "{{ disk_device }}1"
+        fstype: vfat
+        state: mounted
+
+    # fetch and untar stage tarball
+    - name: fetch and untar stage tarball
+      ansible.builtin.unarchive:
+        src: https://distfiles.gentoo.org/releases/amd64/autobuilds/20260628T170101Z/stage3-amd64-desktop-systemd-20260628T170101Z.tar.xz
+        dest: /mnt/gentoo
+        remote_src: yes
+        extra_opts: [--strip-components=1]
