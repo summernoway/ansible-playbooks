@@ -1,0 +1,17 @@
+- name: Update NixOS from flake
+  hosts: arceus
+  become: true
+  vars:
+    flake_host: "{{ inventory_hostname }}"
+  tasks:
+    - name: Pull latest config
+      ansible.builtin.command: git pull --ff-only
+      args:
+        chdir: /etc/nixos
+      register: pull
+      changed_when: "'Already up to date' not in pull.stdout"
+
+    - name: Rebuild and switch
+      ansible.builtin.command: nixos-rebuild switch --flake /etc/nixos#{{ flake_host }}
+      async: 3600
+      poll: 15
