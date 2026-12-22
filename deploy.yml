@@ -1,0 +1,48 @@
+- name: Deploy Local Machine
+  hosts: localhost
+  connection: local
+  become: yes
+  vars:
+    disk_device: /dev/sda
+    esp_size: 512MiB
+    root_size: 100%
+
+  tasks:
+    # create partitions
+    - name: create partition table
+      community.general.parted:
+        device: "{{ disk_device }}"
+        label: gpt
+        state: present
+
+    - name: create ESP
+      community.general.parted:
+        device: "{{ disk_device }}"
+        number: 1
+        part_start: 1Mib
+        part_end: "{{ esp_size }}"
+        name: EFI
+        flags: [esp]
+        state: present
+
+    - name: create root partition
+      community.general.parted:
+        device: "{{ disk_device }}"
+        number: 2
+        part_start: "{{ esp_size }}"
+        part_end: "{{ root_size }}"
+        name: root
+        state: present
+
+    # make filesystems
+    - name: make FAT32 FS on ESP
+      community.general.filesystem:
+        device: "{{ disk_device }}1"
+        fstype: vfat
+        force: yes
+
+    - name: make XFS FS on root partition
+      community.general.filesystem:
+        device: "{{ disk_device }}2"
+        fstype: xfs
+        force: yes
