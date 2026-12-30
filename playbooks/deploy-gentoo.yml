@@ -1,12 +1,15 @@
-- name: Deploy Local Machine
+- name: Deploy Summer's Gentoo
   hosts: localhost
   connection: local
   become: yes
+  # configuration variables
   vars:
     disk_device: /dev/sda
-    esp_size: 512MiB
-    root_size: 100%
-
+    esp_end: 512MiB
+    swap_end: 4.5GiB
+    root_end: 54.4GiB
+    home_end: 100%
+    
   tasks:
     # create partitions
     - name: create ESP
@@ -15,19 +18,39 @@
         number: 1
         label: gpt
         part_start: 1MiB
-        part_end: "{{ esp_size }}"
+        part_end: "{{ esp_end }}"
         name: EFI
         flags: [esp]
+        state: present
+
+    - name: create swap partition
+      community.general.parted:
+        device: "{{ disk_device }}"
+        number: 2
+        label: gpt
+        part_start: "{{ esp_end }}"
+        part_end: "{{ swap_end }}"
+        name: swap
         state: present
 
     - name: create root partition
       community.general.parted:
         device: "{{ disk_device }}"
-        number: 2
+        number: 3
         label: gpt
-        part_start: "{{ esp_size }}"
-        part_end: "{{ root_size }}"
+        part_start: "{{ swap_end }}"
+        part_end: "{{ root_end }}"
         name: root
+        state: present
+
+    - name: create home partition
+      community.general.parted:
+        device: "{{ disk_device}}"
+        number: 4
+        label: gpt
+        part_start: "{{ root_end }}"
+        part_end: "{{ home_end }}"
+        name: home
         state: present
 
     # make filesystems
@@ -37,9 +60,21 @@
         fstype: vfat
         force: yes
 
-    - name: make XFS FS on root partition
+    - name: make swap FS on swap partition
       community.general.filesystem:
         device: "{{ disk_device }}2"
+        fstype: swap
+        force: yes
+
+    - name: make XFS FS on root partition
+      community.general.filesystem:
+        device: "{{ disk_device }}3"
+        fstype: xfs
+        force: yes
+
+    - name: make XFS FS on home partition
+      community.general.filesystem:
+        device: "{{ disk_device}}4"
         fstype: xfs
         force: yes
 
@@ -55,12 +90,18 @@
         path: /mnt/gentoo/boot
         state: directory
         mode: 0755
+        
+    - name: create home mountpoint
+      ansible.builtin.file:
+        path: /mnt/gentoo/home
+        state: directory
+        mode: 0755
 
     # mount filesystems
     - name: mount root fs
       ansible.builtin.mount:
         path: /mnt/gentoo
-        src: "{{ disk_device }}2"
+        src: "{{ disk_device }}3"
         fstype: xfs
         state: mounted
 
@@ -70,11 +111,57 @@
         src: "{{ disk_device }}1"
         fstype: vfat
         state: mounted
+        
+    - name: Enable swap partition
+        ansible.builtin.shell: swapon /dev/sdb2
+        register: swap_on
+        changed_when: swap_on.rc == 0
 
     # fetch and untar stage tarball
-    - name: fetch and untar stage tarball
-      ansible.builtin.unarchive:
-        src: https://distfiles.gentoo.org/releases/amd64/autobuilds/20260628T170101Z/stage3-amd64-desktop-systemd-20260628T170101Z.tar.xz
-        dest: /mnt/gentoo
-        remote_src: yes
-        extra_opts: [--strip-components=1]
+    - name: download latest stage3 info file
+      get_url:
+        url: https://distfiles.gentoo.org/releases/amd64/autobuilds/latest-stage3-amd64-desktop-systemd.txt  
+        dest: /mnt/gentoo/
+        timeout: 600
+
+    - name: read latest stage3 info file and remove comment
+      replace:
+        path: "/mnt/gentoo/latest-stage3-amd64-desktop-systemd.txt"
+        regexp: '^#.*\n|(.*) \d+\n'
+        replace: '\1'
+
+    - name: set stage3 tarball url
+      set_fact:
+        stage3file: "https://distfiles.gentoo.org/releases/amd64/autobuilds/{{ lookup('file', '/mnt/gentoo/latest-stage3-amd64-desktop-systemd.txt) }}"
+
+    - name: read latest stage3 file to get stage3 filename
+      replace:
+        path: "/mnt/gentoo/latest-stage3-amd64-desktop-systemd.txt"
+        regexp: '.*\/(.*)'
+        replace: '\1'
+
+    - name: check stage3 file exists
+      stat: path="/mnt/gentoo/latest-stage3-amd64-desktop-systemd.txt"
+      register: stat_result
+
+    - name: download latest stage3 tarball
+      get_url:
+        url: "{{ stage3file }}"
+        dest: /mnt/gentoo/
+        tmp_dest: /mnt/gentoo/
+      when: not stat_result.stat.exists
+
+    - name: check stage3 unpacked
+      stat: path="/mnt/gentoo/root"
+      register: stage3
+
+    - name: unpack stage3 tarball
+      unarchive:
+        src: "/mnt/gentoo/{{ lookup('file', '/mnt/gentoo/latest-stage3-{{ lookup(\"env\", \"systype\") }}.txt') }}"
+        dest: /mnt/gentoo/
+      when: not stage3.stat.exists
+
+    - name: Remove stage3.txt
+      file:
+        path: "/mnt/gentoo/latest-stage3-{{ lookup('env', 'systype') }}.txt"
+        state: absent
